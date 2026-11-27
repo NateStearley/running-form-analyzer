@@ -146,6 +146,8 @@ export interface Suggestion {
   observed: string;
   evidence: EvidenceLevel;
   source?: { label: string; url: string };
+  /** Colour band of the metric behind this suggestion. */
+  status?: "good" | "watch" | "flag";
   /** Higher means more important; used for ranking. */
   priority: number;
 }

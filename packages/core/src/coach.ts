@@ -1,33 +1,29 @@
+import { rangeFor, rate, type RangeStatus } from "./ranges.js";
 import type { AnalysisResult, CoachingReport, EvidenceLevel, Suggestion } from "./types.js";
 
 /**
- * Starting thresholds from the tech spec (section 7). They are deliberately
- * kept in one place so they can be tuned once validation data exists.
+ * Coaching fires off the same green / amber / red bands the UI shows
+ * (see ranges.ts), so a colour and a suggestion never disagree.
  */
 export const THRESHOLDS = {
   minQuality: 0.7,
-  lowCadence: 165,
-  highOverstridePct: 15,
-  highShankAngleDeg: 15,
-  highVerticalOscillationCm: 10,
-  highAsymmetryPct: 10,
-  trunkLeanMinDeg: 2,
-  trunkLeanMaxDeg: 12,
+  minContacts: 6,
 } as const;
 
 const EVIDENCE_WEIGHT: Record<EvidenceLevel, number> = { moderate: 3, mixed: 2, weak: 1 };
+const STATUS_WEIGHT: Record<RangeStatus, number> = { good: 0, watch: 1, flag: 2 };
 
 const SOURCES = {
   heiderscheit: {
-    label: "Heiderscheit et al. 2011",
+    label: "Heiderscheit et al. 2011: quicker steps reduced hip and knee load",
     url: "https://pubmed.ncbi.nlm.nih.gov/20581720/",
   },
   overstride: {
-    label: "Scientific Reports 2024",
+    label: "Scientific Reports 2024: overstriding and braking",
     url: "https://www.nature.com/articles/s41598-024-56888-4",
   },
   vanHooren: {
-    label: "Van Hooren et al. 2024",
+    label: "Van Hooren et al. 2024: form and running efficiency",
     url: "https://link.springer.com/article/10.1007/s40279-024-01997-3",
   },
 } as const;
@@ -37,140 +33,122 @@ export const DISCLAIMER =
 
 const round = (n: number) => Math.round(n);
 
+function status(key: Parameters<typeof rangeFor>[0], value: number | undefined): RangeStatus | undefined {
+  const range = rangeFor(key);
+  return range && value !== undefined && Number.isFinite(value) ? rate(range, value) : undefined;
+}
+
+const off = (s: RangeStatus | undefined): s is "watch" | "flag" => s === "watch" || s === "flag";
+
 /** Turn analysis results into at most three ranked suggestions plus positives. */
 export function coach(result: AnalysisResult): CoachingReport {
   const m = result.metrics;
 
-  if (result.quality.score < THRESHOLDS.minQuality || result.contacts.length < 6) {
+  if (result.quality.score < THRESHOLDS.minQuality || result.contacts.length < THRESHOLDS.minContacts) {
     return {
       suggestions: [],
       positives: [],
       retakeReason:
-        result.contacts.length < 6
-          ? "Not enough strides were detected to coach reliably. Record 15 to 30 seconds of steady running, side-on, with your whole body in frame."
-          : "The video was too hard to track. Use good light, a still camera at hip height, and keep your whole body in frame.",
+        result.contacts.length < THRESHOLDS.minContacts
+          ? "We couldn't see enough steps to give advice. Record 15 to 30 seconds of steady running, filmed from the side, with your whole body in frame."
+          : "The video was too hard to track. Use good light, keep the camera still at hip height, and keep your whole body in frame.",
       disclaimer: DISCLAIMER,
     };
   }
 
   const out: Suggestion[] = [];
   const positives: string[] = [];
-  // Priority = how far past the threshold (as a ratio) times evidence weight.
-  const add = (s: Omit<Suggestion, "priority">, excess: number) =>
-    out.push({ ...s, priority: Math.max(0, excess) * EVIDENCE_WEIGHT[s.evidence] });
+  const add = (s: Omit<Suggestion, "priority">) =>
+    out.push({ ...s, priority: STATUS_WEIGHT[s.status ?? "watch"] * EVIDENCE_WEIGHT[s.evidence] });
 
   const cadence = m.cadence?.mean;
   const overstride = m.overstride?.mean;
   const shank = m.shankAngleAtContact?.mean;
-
-  const overstriding =
-    (overstride !== undefined && overstride > THRESHOLDS.highOverstridePct) ||
-    (shank !== undefined && shank > THRESHOLDS.highShankAngleDeg);
-
-  if (cadence !== undefined && cadence < THRESHOLDS.lowCadence && overstriding) {
-    add(
-      {
-        id: "raise-cadence",
-        title: "Try a slightly quicker step",
-        observed: `Cadence averaged ${round(cadence)} steps/min, with your foot landing well ahead of your hips.`,
-        detail: `Raise cadence by about 5% (to roughly ${round(cadence * 1.05)} steps/min) at the same pace, using a metronome app, for 2 to 4 weeks. In lab studies a 5 to 10% increase reduced hip and knee loading. Avoid jumping 10 to 20% at once.`,
-        evidence: "moderate",
-        source: SOURCES.heiderscheit,
-      },
-      (THRESHOLDS.lowCadence - cadence) / THRESHOLDS.lowCadence + 1,
-    );
-  } else if (cadence !== undefined && cadence >= THRESHOLDS.lowCadence) {
-    positives.push(`Cadence of ${round(cadence)} steps/min is in a typical range.`);
-  }
-
-  if (overstriding) {
-    const parts: string[] = [];
-    if (overstride !== undefined && overstride > THRESHOLDS.highOverstridePct)
-      parts.push(`your ankle lands about ${round(overstride)}% of leg length ahead of your hips`);
-    if (shank !== undefined && shank > THRESHOLDS.highShankAngleDeg) parts.push(`your shin is tilted ${round(shank)} degrees forward at contact`);
-    add(
-      {
-        id: "reduce-overstride",
-        title: "Land closer under your body",
-        observed: `At foot contact ${parts.join(" and ")}.`,
-        detail:
-          "Aim for the foot to land closer beneath the hips with the shin nearer vertical. Shortening the stride slightly, rather than reaching forward, reduces braking force.",
-        evidence: "moderate",
-        source: SOURCES.overstride,
-      },
-      Math.max(
-        overstride !== undefined ? overstride / THRESHOLDS.highOverstridePct : 0,
-        shank !== undefined ? shank / THRESHOLDS.highShankAngleDeg : 0,
-      ),
-    );
-  } else if (overstride !== undefined) {
-    positives.push("Your foot lands reasonably close beneath your body.");
-  }
-
-  const rearfoot = result.footStrikeCounts.rearfoot;
-  const totalContacts = result.contacts.length;
-  if (overstriding && rearfoot / totalContacts > 0.7) {
-    add(
-      {
-        id: "soften-landing",
-        title: "Run softer and quieter",
-        observed: `Most contacts (${rearfoot} of ${totalContacts}) were heel-first while overstriding.`,
-        detail:
-          "Heel striking on its own is not a problem, and forcing a forefoot strike is not recommended if you are pain-free. Combined with overstriding it is linked to higher impact loading, so work on cadence and landing position first.",
-        evidence: "mixed",
-      },
-      1,
-    );
-  }
-
   const vo = m.verticalOscillation?.mean;
-  if (vo !== undefined && vo > THRESHOLDS.highVerticalOscillationCm) {
-    add(
-      {
-        id: "reduce-bounce",
-        title: "Reduce the bounce",
-        observed: `Your hips rose and fell about ${vo.toFixed(1)} cm per stride.`,
-        detail:
-          'Think "run tall and glide forward" rather than up. Lower vertical oscillation is moderately associated with better running economy.',
-        evidence: "moderate",
-        source: SOURCES.vanHooren,
-      },
-      vo / THRESHOLDS.highVerticalOscillationCm,
-    );
-  } else if (vo !== undefined) {
-    positives.push(`Vertical oscillation of ${vo.toFixed(1)} cm is in a typical range.`);
-  }
-
-  const asym = Object.entries(result.asymmetryPct).filter(([, v]) => v > THRESHOLDS.highAsymmetryPct);
-  if (asym.length) {
-    const [key, value] = asym.sort((a, b) => b[1] - a[1])[0]!;
-    const label = result.metrics[key as keyof typeof result.metrics]?.label ?? key;
-    add(
-      {
-        id: "asymmetry",
-        title: "Check left/right balance",
-        observed: `${label} differed by ${round(value)}% between legs.`,
-        detail:
-          "Some asymmetry is normal. A consistent difference can be worth a strength and mobility check, and a clinician visit if one side hurts. Note that side-view tracking of the far leg is less accurate.",
-        evidence: "weak",
-      },
-      value / THRESHOLDS.highAsymmetryPct,
-    );
-  }
-
   const lean = m.trunkLean?.mean;
-  if (lean !== undefined && (lean < THRESHOLDS.trunkLeanMinDeg || lean > THRESHOLDS.trunkLeanMaxDeg)) {
-    add(
-      {
-        id: "trunk-lean",
-        title: lean < THRESHOLDS.trunkLeanMinDeg ? "Try a slight forward lean" : "Stand a little taller",
-        observed: `Your trunk leaned about ${round(lean)} degrees from vertical.`,
-        detail:
-          "A slight forward lean from the ankles is typical. This is informational only: the evidence on trunk lean has not been reviewed for this app yet.",
-        evidence: "weak",
-      },
-      0.5,
-    );
+  const asym = result.asymmetryPct.groundContactTime;
+
+  const sCadence = status("cadence", cadence);
+  const sOverstride = status("overstride", overstride);
+  const sShank = status("shankAngleAtContact", shank);
+  const sVo = status("verticalOscillation", vo);
+  const sLean = status("trunkLean", lean);
+  const sAsym = status("contactAsymmetry", asym);
+
+  const worst = (...s: (RangeStatus | undefined)[]): RangeStatus =>
+    s.includes("flag") ? "flag" : s.includes("watch") ? "watch" : "good";
+  const reaching = off(sOverstride) || off(sShank);
+
+  if (reaching) {
+    const parts: string[] = [];
+    if (off(sOverstride)) parts.push(`your foot lands about ${round(overstride!)}% of a leg length in front of your hips`);
+    if (off(sShank)) parts.push(`your shin tilts ${round(shank!)} degrees forward as you land`);
+    add({
+      id: "reduce-overstride",
+      title: "Land closer under your body",
+      observed: `${parts.join(" and ").replace(/^y/, "Y")}.`,
+      detail:
+        "Try to land with your foot nearer to under your hips. Taking slightly shorter steps, rather than reaching forward, cuts the braking force on each landing.",
+      evidence: "moderate",
+      status: worst(sOverstride, sShank),
+      source: SOURCES.overstride,
+    });
+  } else if (sOverstride === "good") {
+    positives.push("Your foot lands nicely under your body.");
+  }
+
+  if (off(sCadence) && reaching) {
+    add({
+      id: "raise-cadence",
+      title: "Take slightly quicker steps",
+      observed: `You took about ${round(cadence!)} steps a minute, which is on the low side, while reaching ahead with each step.`,
+      detail: `At the same pace, aim for about ${round(cadence! * 1.05)} steps a minute (5% more). A free metronome app helps. Build up over 2 to 4 weeks; a big jump all at once is hard to keep and can feel awkward.`,
+      evidence: "moderate",
+      status: sCadence,
+      source: SOURCES.heiderscheit,
+    });
+  } else if (sCadence === "good") {
+    positives.push(`Your step rate of ${round(cadence!)} a minute is typical.`);
+  }
+
+  if (off(sVo)) {
+    add({
+      id: "reduce-bounce",
+      title: "Bounce less",
+      observed: `Your hips rose and fell about ${vo!.toFixed(1)} cm with each stride, more than most runners.`,
+      detail:
+        'Think "run tall and glide forward" instead of pushing up. Runners who bounce less tend to use energy more efficiently.',
+      evidence: "moderate",
+      status: sVo,
+      source: SOURCES.vanHooren,
+    });
+  } else if (sVo === "good") {
+    positives.push(`Your bounce of ${vo!.toFixed(1)} cm is typical.`);
+  }
+
+  if (off(sAsym)) {
+    add({
+      id: "asymmetry",
+      title: "Check your left/right balance",
+      observed: `One foot stayed on the ground about ${round(asym!)}% longer than the other.`,
+      detail:
+        "Some difference is normal, and filming from the side makes the far leg harder to track. If it shows up again in another video, a strength and mobility check is worthwhile, and see a clinician if one side hurts.",
+      evidence: "weak",
+      status: sAsym,
+    });
+  } else if (sAsym === "good") {
+    positives.push("Your left and right legs look evenly matched.");
+  }
+
+  if (off(sLean)) {
+    add({
+      id: "trunk-lean",
+      title: lean! < 2 ? "Try a slight forward lean" : "Stand a little taller",
+      observed: `Your upper body leaned about ${round(lean!)} degrees from upright.`,
+      detail: "A small forward lean from the ankles, not the waist, is typical. Research here is limited, so treat this as a rough guide.",
+      evidence: "weak",
+      status: sLean,
+    });
   }
 
   return {

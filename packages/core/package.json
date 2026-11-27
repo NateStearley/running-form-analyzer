@@ -5,7 +5,8 @@
   "type": "module",
   "description": "Pure TypeScript gait analysis: keypoints in, metrics and coaching out.",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./synthetic": "./test/synthetic.ts"
   },
   "scripts": {
     "test": "vitest run",
