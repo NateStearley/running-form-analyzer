@@ -1,0 +1,21 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+.env
+.env.*
+!.env.example
+.vercel/
+
+# Never commit test footage or extracted keypoints
+*.mp4
+*.mov
+*.m4v
+*.webm
+keypoints*.json
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+python/models/

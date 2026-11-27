@@ -1,0 +1,21 @@
+{
+  "name": "running-form-analyzer",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Analyze running form from video with on-device pose estimation.",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w @rfa/web --",
+    "build": "npm run build -w @rfa/web",
+    "preview": "npm run preview -w @rfa/web --",
+    "test": "npm run test -w @rfa/core",
+    "typecheck": "npm run typecheck --workspaces",
+    "analyze": "npm run analyze -w @rfa/core --"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
