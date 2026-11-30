@@ -59,8 +59,7 @@ npm run analyze -- keypoints.json --height 175
 
 ## Known limitations
 
-- Side view only; rear-view metrics (pelvic drop, crossover) are not built yet.
-- Pose inference runs on the main thread; moving it to a Web Worker is a planned improvement.
-- iPhone slo-mo clips: the app samples at most 60 fps. Check that slo-mo exports keep real-time timestamps before trusting contact times from them.
-- BlazePose sometimes swaps left and right legs in side view; per-side numbers should be treated with care.
-- No real-footage validation has been done yet. Tests use a synthetic runner.
+- Side view only; rear-view metrics (pelvic drop, crossover) are not built yet
+- Pose inference runs on the main thread, looking to move this for better performance
+- iPhone slo-mo clips: the app samples at most 60 fps. Check that slo-mo exports keep real-time timestamps before trusting contact times from them
+- BlazePose sometimes swaps left and right legs in side view
