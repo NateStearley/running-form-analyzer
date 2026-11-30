@@ -1,25 +1,49 @@
-import type { AnalysisResult, CoachingReport, MetricKey, MetricSummary } from "@rfa/core";
+import { STATUS_LABEL, rateResult, type AnalysisResult, type CoachingReport, type RangeStatus, type RatedMetric } from "@rfa/core";
+import { ExportPanel } from "./ExportPanel";
+import { RangeBar } from "./RangeBar";
 
-const HEADLINE: MetricKey[] = ["cadence", "groundContactTime", "overstride", "verticalOscillation"];
+const ORDER: Record<RangeStatus, number> = { flag: 0, watch: 1, good: 2 };
 
-const TABLE: MetricKey[] = [
-  "cadence",
-  "groundContactTime",
-  "flightTime",
-  "dutyFactor",
-  "strideTime",
-  "overstride",
-  "overstrideCm",
-  "shankAngleAtContact",
-  "kneeFlexionAtContact",
-  "peakKneeFlexionStance",
-  "footStrikeAngle",
-  "trunkLean",
-  "verticalOscillation",
-];
+function StatusPill({ status }: { status: RangeStatus }) {
+  return <span className={`pill ${status}`}>{STATUS_LABEL[status]}</span>;
+}
 
-const fmt = (n: number | undefined, digits = 0) => (n === undefined ? "–" : n.toFixed(digits));
-const digitsFor = (m: MetricSummary) => (m.unit === "cm" ? 1 : 0);
+function MetricCard({ item }: { item: RatedMetric }) {
+  const { range, value, status } = item;
+  return (
+    <article className={`metric ${status}`}>
+      <header className="metric-head">
+        <h3>{range.name}</h3>
+        <StatusPill status={status} />
+      </header>
+      <p className="metric-value">
+        <strong>{range.digits ? value.toFixed(1) : Math.round(value)}</strong> <span>{range.unit}</span>
+      </p>
+      <RangeBar range={range} value={value} />
+      <p className="metric-typical">
+        Typical: {range.typical}
+      </p>
+      <p className="metric-meaning">{range.meaning}</p>
+      <details className="why">
+        <summary>About this range</summary>
+        <p>
+          {range.basis === "population" ? (
+            <>
+              Green covers roughly the middle and better 70% of runners; amber the next 25%; red the last 5%. Based on{" "}
+              <a href={range.source!.url} target="_blank" rel="noreferrer">
+                {range.source!.label}
+              </a>
+              .
+            </>
+          ) : (
+            <>This is a provisional range set by this app, not a published standard.</>
+          )}{" "}
+          {range.caveat}
+        </p>
+      </details>
+    </article>
+  );
+}
 
 interface Props {
   result: AnalysisResult;
@@ -29,128 +53,104 @@ interface Props {
 }
 
 export function Results({ result, report, fileName, onReset }: Props) {
-  const { metrics, perSide } = result;
+  const rated = rateResult(result).sort((a, b) => ORDER[a.status] - ORDER[b.status]);
+  const count = (s: RangeStatus) => rated.filter((r) => r.status === s).length;
+  const toWork = count("flag") + count("watch");
 
-  const exportJson = () => {
-    const blob = new Blob(
-      [JSON.stringify({ exportedAt: new Date().toISOString(), source: fileName, result, report }, null, 2)],
-      { type: "application/json" },
-    );
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "running-form-report.json";
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const strikes = result.footStrikeCounts;
+  const headline = report.retakeReason
+    ? "We need a clearer video"
+    : toWork === 0
+      ? "Your form looks typical across the board"
+      : `${toWork} of ${rated.length} measurements could be better`;
 
   return (
     <>
-      <section className="card">
-        <h2>Your numbers</h2>
-        <div className="headline">
-          {HEADLINE.map((key) => {
-            const m = metrics[key];
-            return (
-              <div key={key} className="stat">
-                <span className="stat-value">{m ? fmt(m.mean, digitsFor(m)) : "–"}</span>
-                <span className="stat-unit">{m?.unit}</span>
-                <span className="stat-label">{m?.label ?? key}</span>
-              </div>
-            );
-          })}
-        </div>
-        <p className="muted">
-          {result.contacts.length} foot contacts from {result.durationS.toFixed(1)} s of video at {Math.round(result.fps)} fps. Tracking
-          quality {Math.round(result.quality.score * 100)}%. Foot strike: {strikes.rearfoot} rearfoot, {strikes.midfoot} midfoot,{" "}
-          {strikes.forefoot} forefoot.
-        </p>
+      <section className="card summary">
+        <h2>{headline}</h2>
+        {!report.retakeReason && (
+          <ul className="tally" aria-label="Summary">
+            <li className="good">
+              <span className="dot" /> {count("good")} typical
+            </li>
+            <li className="watch">
+              <span className="dot" /> {count("watch")} worth a look
+            </li>
+            <li className="flag">
+              <span className="dot" /> {count("flag")} outside typical
+            </li>
+          </ul>
+        )}
+        {report.retakeReason && <p>{report.retakeReason}</p>}
         {result.warnings.map((w) => (
-          <p key={w} className="warning">
+          <p key={w} className="note">
             {w}
           </p>
         ))}
       </section>
 
-      <section className="card">
-        <h2>Suggestions</h2>
-        {report.retakeReason && <p className="warning">{report.retakeReason}</p>}
-        {report.suggestions.length === 0 && !report.retakeReason && <p>Nothing stands out. Keep doing what you are doing.</p>}
-        <ol className="suggestions">
-          {report.suggestions.map((s) => (
-            <li key={s.id}>
-              <h3>
-                {s.title} <span className={`evidence ${s.evidence}`}>{s.evidence} evidence</span>
-              </h3>
-              <p className="muted">{s.observed}</p>
-              <p>{s.detail}</p>
-              {s.source && (
-                <a href={s.source.url} target="_blank" rel="noreferrer">
-                  {s.source.label}
-                </a>
-              )}
-            </li>
+      {report.suggestions.length > 0 && (
+        <section>
+          <h2 className="section-title">What to try</h2>
+          {report.suggestions.map((s, i) => (
+            <article key={s.id} className={`card suggestion ${s.status ?? "watch"}`}>
+              <p className="eyebrow">Tip {i + 1}</p>
+              <h3>{s.title}</h3>
+              <p className="observed">{s.observed}</p>
+              <p>
+                <strong>Try this:</strong> {s.detail}
+              </p>
+              <details className="why">
+                <summary>Why?</summary>
+                <p>
+                  Evidence: <strong>{s.evidence}</strong>.{" "}
+                  {s.evidence === "moderate"
+                    ? "Lab studies show the effect, but long-term injury benefits are not proven."
+                    : s.evidence === "mixed"
+                      ? "Studies disagree, so treat this as something to experiment with."
+                      : "There is little research on this, so treat it as a rough guide."}{" "}
+                  {s.source && (
+                    <a href={s.source.url} target="_blank" rel="noreferrer">
+                      {s.source.label}
+                    </a>
+                  )}
+                </p>
+              </details>
+            </article>
           ))}
-        </ol>
-        {report.positives.length > 0 && (
-          <>
-            <h3>Looking good</h3>
-            <ul>
-              {report.positives.map((p) => (
-                <li key={p}>{p}</li>
-              ))}
-            </ul>
-          </>
-        )}
-        <p className="disclaimer">{report.disclaimer}</p>
-      </section>
+        </section>
+      )}
 
-      <section className="card">
-        <h2>All metrics</h2>
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Metric</th>
-                <th>Average</th>
-                <th>Spread (SD)</th>
-                <th>Left</th>
-                <th>Right</th>
-              </tr>
-            </thead>
-            <tbody>
-              {TABLE.map((key) => {
-                const m = metrics[key];
-                if (!m) return null;
-                const d = digitsFor(m);
-                return (
-                  <tr key={key}>
-                    <td>
-                      {m.label} <span className="muted">({m.unit})</span>
-                    </td>
-                    <td>{fmt(m.mean, d)}</td>
-                    <td>{fmt(m.sd, d)}</td>
-                    <td>{fmt(perSide.left[key]?.mean, d)}</td>
-                    <td>{fmt(perSide.right[key]?.mean, d)}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-        <p className="muted">
-          Left and right come from a side view, so the far leg is tracked less accurately. Ranges used for coaching are
-          provisional until the validation study is done.
-        </p>
-      </section>
+      {rated.length > 0 && (
+        <section>
+          <h2 className="section-title">Your measurements</h2>
+          <div className="metrics">
+            {rated.map((item) => (
+              <MetricCard key={item.range.key} item={item} />
+            ))}
+          </div>
+          <p className="footnote">
+            Colours compare you with other recreational runners. They are not a diagnosis, and many good runners sit outside
+            typical on one measure.
+          </p>
+        </section>
+      )}
+
+      {report.positives.length > 0 && (
+        <section className="card positives">
+          <h2>Going well</h2>
+          <ul>
+            {report.positives.map((p) => (
+              <li key={p}>{p}</li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <p className="disclaimer">{report.disclaimer}</p>
 
       <div className="actions">
         <button onClick={onReset}>Analyze another video</button>
-        <button className="secondary" onClick={exportJson}>
-          Save report (JSON)
-        </button>
+        <ExportPanel result={result} report={report} fileName={fileName} />
       </div>
     </>
   );

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { analyzeRun, coach, type AnalysisResult, type CoachingReport } from "@rfa/core";
 import { CaptureForm, type CaptureInput } from "./components/CaptureForm";
 import { Results } from "./components/Results";
@@ -20,6 +20,25 @@ export function App() {
   const [state, setState] = useState<State>({ kind: "idle" });
   const estimatorRef = useRef<PoseEstimator | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+
+  // Design preview: ?demo, ?demo=retake or ?demo=working shows a screen
+  // filled from the synthetic runner, with no video or model needed.
+  useEffect(() => {
+    const demo = new URLSearchParams(window.location.search).get("demo");
+    if (demo === null) return;
+    if (demo === "working") {
+      setState({ kind: "working", stage: "Tracking your body", progress: 0.42 });
+      return;
+    }
+    void import("@rfa/core/synthetic").then(({ syntheticRun, FRAME_W, FRAME_H }) => {
+      const frames =
+        demo === "retake"
+          ? syntheticRun({ dropRate: 0.5, seed: 3 })
+          : syntheticRun({ cadence: 158, landingAheadRatio: 0.24, contactTimeS: 0.27, noisePx: 1.5, verticalOscillationCm: 10.8 });
+      const result = analyzeRun(frames, { heightCm: 175, frameWidth: FRAME_W, frameHeight: FRAME_H });
+      setState({ kind: "done", result, report: coach(result), fileName: "demo.mp4" });
+    });
+  }, []);
 
   async function run({ file, heightCm }: CaptureInput) {
     const abort = new AbortController();
